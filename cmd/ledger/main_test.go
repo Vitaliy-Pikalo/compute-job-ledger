@@ -36,6 +36,7 @@ func TestClaimArguments(t *testing.T) {
 		want int
 	}{
 		{[]string{"claim", "-h"}, 0}, {[]string{"claim", "unexpected"}, 2}, {[]string{"claim"}, 2},
+		{[]string{"work", "-h"}, 0}, {[]string{"work", "unexpected"}, 2}, {[]string{"work"}, 2},
 	} {
 		if got := run(tc.args, io.Discard, io.Discard); got != tc.want {
 			t.Errorf("%v: got %d, want %d", tc.args, got, tc.want)
