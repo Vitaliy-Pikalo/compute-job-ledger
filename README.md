@@ -18,6 +18,7 @@ docker compose exec -T db psql -X -U ledger -d ledger < db/migrations/002_caller
 docker compose exec -T db psql -X -U ledger -d ledger < db/migrations/003_claim.sql
 docker compose exec -T db psql -X -U ledger -d ledger < db/migrations/004_reclaim.sql
 docker compose exec -T db psql -X -U ledger -d ledger < db/migrations/005_renew.sql
+docker compose exec -T db psql -X -U ledger -d ledger < db/migrations/006_attempts.sql
 ```
 
 The named volume retains data between restarts. The migration records its version in the same transaction that creates the jobs table. Running it again preserves existing rows. CI applies it twice against a fresh service and checks that invalid trial counts and duplicate request IDs are rejected.
@@ -74,6 +75,18 @@ SELECT public.renew_lease(:job_id, :'lease_token');
 
 A timestamp acknowledges renewal for another 60 seconds from the database check. A SQL `NULL` means the worker has lost the lease or supplied an incorrect job ID or token. Stop work on that attempt. A worker whose lease has expired must claim again.
 
+## Run one worker attempt
+
+After applying migration 006, grant the worker permission as the database administrator:
+
+```sql
+GRANT EXECUTE ON FUNCTION public.start_attempt() TO worker_a;
+```
+
+Point `LEDGER_DATABASE_URL` at the worker login and run `./ledger work` with a queued job available. This command claims the job itself. It prints JSON containing `job_id`, `attempt_id` and the deterministic risk `result`. An empty poll prints `null`.
+
+PostgreSQL records the attempt ID, authenticated worker, job, lease token and start time in `public.job_attempts` before computation begins. If the worker stops, the row remains and a later worker can start a new attempt after expiry. The attempt identifies who started work. Milestone 7 adds durable result acceptance.
+
 ## Week-one milestones
 
 Implement these in dependency order, keeping each change and its focused tests together.
@@ -83,7 +96,7 @@ Implement these in dependency order, keeping each change and its focused tests t
 3. **Complete.** Bind a local caller credential to a role. Record both authorized submissions and denials.
 4. **Complete.** Claim a queued job transactionally with a worker lease.
 5. **Complete.** Reclaim expired leases and reject stale worker tokens.
-6. Execute the risk workload in a worker and record attempt identity.
+6. **Complete.** Execute the risk workload in a worker and record attempt identity.
 7. Accept exactly one result transactionally across retries and competing completions.
 8. Reproduce a worker crash after durable result acceptance but before acknowledgement.
 9. Append ordered audit events with canonical encoding and a hash chain in the mutation transaction.
