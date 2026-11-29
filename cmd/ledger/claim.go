@@ -52,6 +52,9 @@ func workerCommand(name string, poll func(context.Context, *sql.DB) (any, error)
 	var pgError *pq.Error
 	switch {
 	case err == nil:
+	case errors.Is(err, errResultRejected):
+		fmt.Fprintln(diagnostics, err)
+		return 3
 	case errors.Is(err, sql.ErrNoRows):
 		response = nil
 	case errors.As(err, &pgError) && pgError.Code == "42501":

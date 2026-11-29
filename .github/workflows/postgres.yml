@@ -97,7 +97,7 @@ jobs:
             docker compose exec -T -e WORKER_PASSWORD="$password" db psql -X -v ON_ERROR_STOP=1 -v login="$worker" -U ledger -d ledger <<'SQL'
           \getenv password WORKER_PASSWORD
           CREATE ROLE :"login" LOGIN PASSWORD :'password';
-          GRANT EXECUTE ON FUNCTION public.claim_job(), public.start_attempt() TO :"login";
+          GRANT EXECUTE ON FUNCTION public.claim_job(), public.start_attempt(), public.accept_result(bigint,integer) TO :"login";
           SQL
             printf -v "${worker}_url" 'postgres://%s:%s@127.0.0.1:5432/ledger?sslmode=disable' "$worker" "$password"
           done
@@ -123,8 +123,8 @@ jobs:
           cli="$RUNNER_TEMP/claim-ledger"
           attempt=$(LEDGER_DATABASE_URL="$worker_a_url" "$cli" work)
           test "$(jq -cS .result <<<"$attempt")" = "$("$cli" risk -seed 42 -trials 1000 | jq -cS .)"
-          recorded=$(docker compose exec -T db psql -XAt -U ledger -d ledger -c "SELECT a.job_id || '|' || a.id FROM job_attempts a JOIN jobs j ON j.id=a.job_id WHERE j.request_id='smoke' AND a.worker='worker_a'")
-          test "$recorded" = "$(jq -r '[.job_id,.attempt_id] | join("|")' <<<"$attempt")"
+          recorded=$(docker compose exec -T db psql -XAt -U ledger -d ledger -c "SELECT j.id || '|' || a.id || '|' || j.losses FROM job_attempts a JOIN jobs j ON j.accepted_attempt_id=a.id AND j.id=a.job_id WHERE j.request_id='smoke' AND a.worker='worker_a'")
+          test "$recorded" = "$(jq -r '[.job_id,.attempt_id,.result.losses] | join("|")' <<<"$attempt")"
           test "$(LEDGER_DATABASE_URL="$worker_b_url" "$cli" work)" = null
       - name: Retry concurrent CLI submissions and reject conflicting inputs
         shell: bash
