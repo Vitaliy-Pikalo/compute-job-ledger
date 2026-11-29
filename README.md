@@ -19,6 +19,7 @@ docker compose exec -T db psql -X -U ledger -d ledger < db/migrations/003_claim.
 docker compose exec -T db psql -X -U ledger -d ledger < db/migrations/004_reclaim.sql
 docker compose exec -T db psql -X -U ledger -d ledger < db/migrations/005_renew.sql
 docker compose exec -T db psql -X -U ledger -d ledger < db/migrations/006_attempts.sql
+docker compose exec -T db psql -X -U ledger -d ledger < db/migrations/007_results.sql
 ```
 
 The named volume retains data between restarts. The migration records its version in the same transaction that creates the jobs table. Running it again preserves existing rows. CI applies it twice against a fresh service and checks that invalid trial counts and duplicate request IDs are rejected.
@@ -77,15 +78,17 @@ A timestamp acknowledges renewal for another 60 seconds from the database check.
 
 ## Run one worker attempt
 
-After applying migration 006, grant the worker permission as the database administrator:
+After applying migrations through 007, grant the worker permission as the database administrator:
 
 ```sql
-GRANT EXECUTE ON FUNCTION public.start_attempt() TO worker_a;
+GRANT EXECUTE ON FUNCTION public.start_attempt(), public.accept_result(bigint,integer) TO worker_a;
 ```
 
 Point `LEDGER_DATABASE_URL` at the worker login and run `./ledger work` with a queued job available. This command claims the job itself. It prints JSON containing `job_id`, `attempt_id` and the deterministic risk `result`. An empty poll prints `null`.
 
-PostgreSQL records the attempt ID, authenticated worker, job, lease token and start time in `public.job_attempts` before computation begins. If the worker stops, the row remains and a later worker can start a new attempt after expiry. The attempt identifies who started work. Milestone 7 adds durable result acceptance.
+PostgreSQL records the attempt ID, authenticated worker, job, lease token and start time in `public.job_attempts` before computation begins. If the worker stops, the row remains and a later worker can start a new attempt after expiry. The attempt identifies who started work.
+
+The worker prints the result after PostgreSQL commits the accepted attempt ID, loss count and acceptance time together. Completed jobs leave the queue. To retry a completion with a known attempt ID and loss count, connect as its original worker and call `SELECT public.accept_result(:attempt_id, :losses);` using psql variables. An identical replay returns true and preserves the original acceptance time. A different loss count, a superseded attempt or a different login returns false. The worker exits with status 3 if the database rejects its result.
 
 ## Week-one milestones
 
@@ -97,7 +100,7 @@ Implement these in dependency order, keeping each change and its focused tests t
 4. **Complete.** Claim a queued job transactionally with a worker lease.
 5. **Complete.** Reclaim expired leases and reject stale worker tokens.
 6. **Complete.** Execute the risk workload in a worker and record attempt identity.
-7. Accept exactly one result transactionally across retries and competing completions.
+7. **Complete.** Accept exactly one result transactionally across retries and competing completions.
 8. Reproduce a worker crash after durable result acceptance but before acknowledgement.
 9. Append ordered audit events with canonical encoding and a hash chain in the mutation transaction.
 10. Verify event order, hashes and chain linkage independently.
