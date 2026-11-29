@@ -126,6 +126,8 @@ jobs:
           recorded=$(docker compose exec -T db psql -XAt -U ledger -d ledger -c "SELECT j.id || '|' || a.id || '|' || j.losses FROM job_attempts a JOIN jobs j ON j.accepted_attempt_id=a.id AND j.id=a.job_id WHERE j.request_id='smoke' AND a.worker='worker_a'")
           test "$recorded" = "$(jq -r '[.job_id,.attempt_id,.result.losses] | join("|")' <<<"$attempt")"
           test "$(LEDGER_DATABASE_URL="$worker_b_url" "$cli" work)" = null
+      - name: Race stale and current completion requests
+        run: docker compose exec -T -e PGUSER=ledger -e PGDATABASE=ledger db bash -s < db/tests/result_race.sh
       - name: Retry concurrent CLI submissions and reject conflicting inputs
         shell: bash
         run: |
