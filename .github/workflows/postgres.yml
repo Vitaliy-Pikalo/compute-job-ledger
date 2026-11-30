@@ -52,6 +52,9 @@ jobs:
           psql_db < db/migrations/006_attempts.sql
           psql_db < db/migrations/007_results.sql
           psql_db < db/migrations/007_results.sql
+          psql_db < db/migrations/008_audit.sql
+          psql_db < db/migrations/008_audit.sql
+          psql_db < db/tests/audit.sql
           psql_db < db/tests/results.sql
           psql_db < db/tests/attempts.sql
           psql_db < db/tests/renew.sql
