@@ -20,6 +20,7 @@ docker compose exec -T db psql -X -U ledger -d ledger < db/migrations/004_reclai
 docker compose exec -T db psql -X -U ledger -d ledger < db/migrations/005_renew.sql
 docker compose exec -T db psql -X -U ledger -d ledger < db/migrations/006_attempts.sql
 docker compose exec -T db psql -X -U ledger -d ledger < db/migrations/007_results.sql
+docker compose exec -T db psql -X -U ledger -d ledger < db/migrations/008_audit.sql
 ```
 
 The named volume retains data between restarts. The migration records its version in the same transaction that creates the jobs table. Running it again preserves existing rows. CI applies it twice against a fresh service and checks that invalid trial counts and duplicate request IDs are rejected.
@@ -100,6 +101,25 @@ go test -count=1 -v -run '^TestCrashBeforeAcknowledgement$' ./cmd/ledger
 
 The test inserts one job and runs the worker in a child process. The child exits with status 86 at its first attempt to write the JSON acknowledgement. The parent checks that stdout is empty and reads the committed result from PostgreSQL. A restarted worker polls the empty queue, then the test replays the completion as the original worker. The accepted attempt ID, loss count, acceptance time and single attempt record must survive both checks. Each run leaves one completed job for inspection.
 
+## Transactional audit history
+
+Migration 008 starts the chain at sequence zero with 32 zero bytes. From installation onward, row triggers capture inserts, updates and deletes on `jobs`, `job_attempts`, `submission_decisions` and `callers`. Existing records retain their state. History before installation is outside the chain. An identical result replay makes no row change. A submission retry writes another decision, so it adds an event.
+
+Each writer locks the single `audit_head` row through transaction end. The business change, events and new head commit together. A rollback releases the sequence numbers for reuse. This gives a single committed order across workers and makes the head a point of contention. As the database administrator, inspect the latest entries with this query.
+
+```sql
+SELECT seq, actor, relation_name, operation, encode(event_hash, 'hex') AS sha256
+FROM public.audit_events ORDER BY seq DESC LIMIT 10;
+```
+
+**Version 1 wire format.** Compute SHA-256 over the following bytes in order:
+
+1. The UTF-8 bytes of `compute-job-ledger/audit/v1` without a terminator, then the 32 raw bytes of the previous hash.
+2. The sequence number (starting at 1) and Unix timestamp in microseconds, each a signed 64-bit big-endian integer.
+3. The authenticated login, table name, uppercase operation, before image and after image, in that order. Each field starts with a signed 32-bit big-endian UTF-8 byte length. A length of -1 means SQL NULL and consumes no data bytes. Zero means an empty string.
+
+The row images are the exact stored text. A verifier must use their UTF-8 bytes directly. Parsing and reformatting JSON can change those bytes. The writer fixes timestamp rendering to UTC and bytea output to hex, and replaces lease tokens with SHA-256 fingerprints. The database administrator still controls both history and head. Verification against an independently held checkpoint is planned for milestone 12.
+
 ## Week-one milestones
 
 Implement these in dependency order, keeping each change and its focused tests together.
@@ -112,7 +132,7 @@ Implement these in dependency order, keeping each change and its focused tests t
 6. **Complete.** Execute the risk workload in a worker and record attempt identity.
 7. **Complete.** Accept exactly one result transactionally across retries and competing completions.
 8. **Complete.** Reproduce a worker crash after durable result acceptance but before acknowledgement.
-9. Append ordered audit events with canonical encoding and a hash chain in the mutation transaction.
+9. **Complete.** Append ordered audit events with canonical encoding and a hash chain in the mutation transaction.
 10. Verify event order, hashes and chain linkage independently.
 11. Sign a versioned ledger checkpoint with a key held outside PostgreSQL.
 12. Verify history against a separately stored, trusted checkpoint, including truncation.
