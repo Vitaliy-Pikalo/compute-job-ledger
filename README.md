@@ -120,6 +120,12 @@ FROM public.audit_events ORDER BY seq DESC LIMIT 10;
 
 The row images are the exact stored text. A verifier must use their UTF-8 bytes directly. Parsing and reformatting JSON can change those bytes. The writer fixes timestamp rendering to UTC and bytea output to hex, and replaces lease tokens with SHA-256 fingerprints. The database administrator still controls both history and head. Verification against an independently held checkpoint is planned for milestone 12.
 
+## Verify the audit chain
+
+Apply migrations through 008 and build the CLI. Set `LEDGER_DATABASE_URL` to a login with `SELECT` on `public.audit_events` and `public.audit_head`. Run `./ledger verify` to read a consistent PostgreSQL snapshot, including while workers are active. The Go verifier starts at the zero hash, checks every sequence number and previous hash, recomputes each digest from the stored fields, and compares the final sequence and digest with the database head.
+
+Success prints JSON with `sequence` and the lowercase hexadecimal `hash`. An empty chain has sequence zero and 64 zero hex digits. Exit status 3 signals invalid history and writes the reason to stderr. A connection or read failure exits with status 1. The verifier streams one event at a time. A consistent rewrite of both events and head can pass this check. Milestone 12 adds a comparison against a separately trusted checkpoint.
+
 ## Week-one milestones
 
 Implement these in dependency order, keeping each change and its focused tests together.
@@ -133,7 +139,7 @@ Implement these in dependency order, keeping each change and its focused tests t
 7. **Complete.** Accept exactly one result transactionally across retries and competing completions.
 8. **Complete.** Reproduce a worker crash after durable result acceptance but before acknowledgement.
 9. **Complete.** Append ordered audit events with canonical encoding and a hash chain in the mutation transaction.
-10. Verify event order, hashes and chain linkage independently.
+10. **Complete.** Verify event order, hashes and chain linkage independently.
 11. Sign a versioned ledger checkpoint with a key held outside PostgreSQL.
 12. Verify history against a separately stored, trusted checkpoint, including truncation.
 13. Provide a repeatable local demonstration of denial, retry and tamper detection on a copy.
