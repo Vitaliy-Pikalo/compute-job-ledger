@@ -90,6 +90,16 @@ PostgreSQL records the attempt ID, authenticated worker, job, lease token and st
 
 The worker prints the result after PostgreSQL commits the accepted attempt ID, loss count and acceptance time together. Completed jobs leave the queue. To retry a completion with a known attempt ID and loss count, connect as its original worker and call `SELECT public.accept_result(:attempt_id, :losses);` using psql variables. An identical replay returns true and preserves the original acceptance time. A different loss count, a superseded attempt or a different login returns false. The worker exits with status 3 if the database rejects its result.
 
+## Reproduce a lost worker acknowledgement
+
+Use a disposable database with migrations 001 through 007 applied, an empty queue and no other workers. Set `LEDGER_CRASH_TEST_ADMIN_URL` to its administrator connection string and `LEDGER_DATABASE_URL` to the worker connection string from the previous section. Run from the repository root:
+
+```sh
+go test -count=1 -v -run '^TestCrashBeforeAcknowledgement$' ./cmd/ledger
+```
+
+The test inserts one job and runs the worker in a child process. The child exits with status 86 at its first attempt to write the JSON acknowledgement. The parent checks that stdout is empty and reads the committed result from PostgreSQL. A restarted worker polls the empty queue, then the test replays the completion as the original worker. The accepted attempt ID, loss count, acceptance time and single attempt record must survive both checks. Each run leaves one completed job for inspection.
+
 ## Week-one milestones
 
 Implement these in dependency order, keeping each change and its focused tests together.
@@ -101,7 +111,7 @@ Implement these in dependency order, keeping each change and its focused tests t
 5. **Complete.** Reclaim expired leases and reject stale worker tokens.
 6. **Complete.** Execute the risk workload in a worker and record attempt identity.
 7. **Complete.** Accept exactly one result transactionally across retries and competing completions.
-8. Reproduce a worker crash after durable result acceptance but before acknowledgement.
+8. **Complete.** Reproduce a worker crash after durable result acceptance but before acknowledgement.
 9. Append ordered audit events with canonical encoding and a hash chain in the mutation transaction.
 10. Verify event order, hashes and chain linkage independently.
 11. Sign a versioned ledger checkpoint with a key held outside PostgreSQL.
