@@ -192,5 +192,18 @@ jobs:
           LEDGER_DATABASE_URL="$researcher_url" "$RUNNER_TEMP/ledger" submit -request-id audit-failure || rc=$?
           test "$rc" = 1
           test "$(psql_db -Atc "SELECT count(*) FROM jobs WHERE request_id='audit-failure'")" = 0
+      - name: Check audit ordering under concurrent independent writes
+        shell: bash
+        run: |
+          query() { docker compose exec -T db psql -XAtq -v ON_ERROR_STOP=1 -U ledger -d ledger "$@"; }
+          before=$(query -c 'SELECT seq FROM public.audit_head')
+          pids=()
+          for i in {1..12}; do
+            query -c "INSERT INTO public.callers VALUES ('audit-race-$i','viewer')" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(query -c 'SELECT seq FROM public.audit_head')" = "$((before+12))"
+          query < db/tests/audit_history.sql
       - if: always()
         run: docker compose down -v
