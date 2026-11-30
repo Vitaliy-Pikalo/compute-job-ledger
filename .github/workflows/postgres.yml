@@ -205,5 +205,27 @@ jobs:
           for pid in "${pids[@]}"; do wait "$pid"; done
           test "$(query -c 'SELECT seq FROM public.audit_head')" = "$((before+12))"
           query < db/tests/audit_history.sql
+      - name: Independently verify the live chain and detect changes on a copy
+        shell: bash
+        run: |
+          export LEDGER_DATABASE_URL="postgres://ledger:$LEDGER_DB_PASSWORD@127.0.0.1:5432/ledger?sslmode=disable"
+          cli="$RUNNER_TEMP/ledger"
+          "$cli" verify > "$RUNNER_TEMP/verified-head.json"
+          jq -e '.sequence > 0 and (.hash | length == 64)' "$RUNNER_TEMP/verified-head.json"
+          docker compose exec -T db createdb -U ledger -T ledger ledger_verify_copy
+          export LEDGER_DATABASE_URL="postgres://ledger:$LEDGER_DB_PASSWORD@127.0.0.1:5432/ledger_verify_copy?sslmode=disable"
+          copy_sql() { docker compose exec -T db psql -U ledger -d ledger_verify_copy -Xq -v ON_ERROR_STOP=1 -c "$1"; }
+          "$cli" verify | cmp "$RUNNER_TEMP/verified-head.json" -
+          expect_invalid() {
+            rc=0
+            "$cli" verify > "$RUNNER_TEMP/invalid-head.json" || rc=$?
+            test "$rc" = 3 && test ! -s "$RUNNER_TEMP/invalid-head.json"
+          }
+          copy_sql "UPDATE audit_events SET actor=actor || '!' WHERE seq=1"
+          expect_invalid
+          copy_sql 'TRUNCATE audit_events'
+          expect_invalid
+          copy_sql "UPDATE audit_head SET seq=0, hash=decode(repeat('00',32),'hex')"
+          "$cli" verify | jq -e '.sequence == 0 and .hash == ("0" * 64)'
       - if: always()
         run: docker compose down -v
