@@ -41,3 +41,32 @@ func TestSign(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthenticate(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := Sign(audit.Head{Sequence: 1, Hash: strings.Repeat("ab", 32)}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := signed.Authenticate(pub); err != nil {
+		t.Fatal(err)
+	}
+	for _, alter := range []func(*Signed){
+		func(s *Signed) { s.Version++ },
+		func(s *Signed) { s.Sequence++ },
+		func(s *Signed) { s.Hash = strings.Repeat("cd", 32) },
+		func(s *Signed) { s.Signature = nil },
+	} {
+		changed := signed
+		alter(&changed)
+		if changed.Authenticate(pub) == nil {
+			t.Fatal("accepted altered checkpoint")
+		}
+	}
+	if signed.Authenticate(make(ed25519.PublicKey, ed25519.PublicKeySize)) == nil || signed.Authenticate(nil) == nil {
+		t.Fatal("accepted incorrect verification key")
+	}
+}
