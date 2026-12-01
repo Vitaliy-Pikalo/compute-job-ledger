@@ -16,6 +16,8 @@ import (
 func verify(args []string, out, diagnostics io.Writer) int {
 	flags := flag.NewFlagSet("verify", flag.ContinueOnError)
 	flags.SetOutput(diagnostics)
+	file := flags.String("checkpoint", "", "retained signed checkpoint JSON")
+	key := flags.String("public-key", "", "trusted Ed25519 public key PEM")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -26,7 +28,23 @@ func verify(args []string, out, diagnostics io.Writer) int {
 		fmt.Fprintln(diagnostics, "verify accepts no arguments")
 		return 2
 	}
-	head, code := verifiedHead(diagnostics)
+	var anchor *audit.Head
+	if flags.NFlag() > 0 {
+		if *file == "" || *key == "" {
+			fmt.Fprintln(diagnostics, "provide both -checkpoint and -public-key")
+			return 2
+		}
+		trusted, err := readTrustedHead(*file, *key)
+		if err != nil {
+			fmt.Fprintln(diagnostics, err)
+			if errors.Is(err, audit.ErrInvalid) {
+				return 3
+			}
+			return 1
+		}
+		anchor = &trusted
+	}
+	head, code := verifiedHead(diagnostics, anchor)
 	if code != 0 {
 		return code
 	}
@@ -37,7 +55,7 @@ func verify(args []string, out, diagnostics io.Writer) int {
 	return 0
 }
 
-func verifiedHead(diagnostics io.Writer) (audit.Head, int) {
+func verifiedHead(diagnostics io.Writer, anchor *audit.Head) (audit.Head, int) {
 	db, code := openDatabase(diagnostics)
 	if code != 0 {
 		return audit.Head{}, code
@@ -45,7 +63,7 @@ func verifiedHead(diagnostics io.Writer) (audit.Head, int) {
 	defer db.Close()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	head, err := audit.Verify(ctx, db)
+	head, err := audit.VerifyFrom(ctx, db, anchor)
 	if errors.Is(err, audit.ErrInvalid) {
 		fmt.Fprintln(diagnostics, err)
 		return audit.Head{}, 3

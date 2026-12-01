@@ -16,6 +16,11 @@ type Head struct {
 
 // Verify reads the events and stored head in one read-only snapshot.
 func Verify(ctx context.Context, db *sql.DB) (Head, error) {
+	return VerifyFrom(ctx, db, nil)
+}
+
+// VerifyFrom additionally requires the authenticated head to be a prefix of the verified history.
+func VerifyFrom(ctx context.Context, db *sql.DB, anchor *Head) (Head, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return Head{}, err
@@ -28,6 +33,10 @@ func Verify(ctx context.Context, db *sql.DB) (Head, error) {
 	}
 	defer rows.Close()
 	var c chain
+	var prefixHash string
+	if anchor != nil && anchor.Sequence == 0 {
+		prefixHash = hex.EncodeToString(c.hash[:])
+	}
 	for rows.Next() {
 		var e event
 		if err := rows.Scan(&e.seq, &e.micros, &e.actor, &e.table, &e.op, &e.before, &e.after, &e.previousHash, &e.selfHash); err != nil {
@@ -35,6 +44,9 @@ func Verify(ctx context.Context, db *sql.DB) (Head, error) {
 		}
 		if err := c.append(e); err != nil {
 			return Head{}, err
+		}
+		if anchor != nil && c.seq == anchor.Sequence {
+			prefixHash = hex.EncodeToString(c.hash[:])
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -52,6 +64,14 @@ func Verify(ctx context.Context, db *sql.DB) (Head, error) {
 	}
 	if c.seq != seq || !bytes.Equal(c.hash[:], hash) {
 		return Head{}, fmt.Errorf("%w: stored head differs from verified sequence %d", ErrInvalid, c.seq)
+	}
+	if anchor != nil {
+		if c.seq < anchor.Sequence {
+			return Head{}, fmt.Errorf("%w: history ends at %d before checkpoint %d", ErrInvalid, c.seq, anchor.Sequence)
+		}
+		if prefixHash == "" || prefixHash != anchor.Hash {
+			return Head{}, fmt.Errorf("%w: history differs at checkpoint %d", ErrInvalid, anchor.Sequence)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Head{}, err

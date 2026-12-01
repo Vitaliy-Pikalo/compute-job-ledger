@@ -45,7 +45,7 @@ func checkpointCommand(args []string, out, diagnostics io.Writer) int {
 		fmt.Fprintln(diagnostics, "expected an Ed25519 private key")
 		return 1
 	}
-	head, code := verifiedHead(diagnostics)
+	head, code := verifiedHead(diagnostics, nil)
 	if code != 0 {
 		return code
 	}

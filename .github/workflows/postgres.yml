@@ -237,6 +237,22 @@ jobs:
             "$cli" verify > "$RUNNER_TEMP/invalid-head.json" || rc=$?
             test "$rc" = 3 && test ! -s "$RUNNER_TEMP/invalid-head.json"
           }
+          anchored() { "$cli" verify -checkpoint "$1" -public-key "$key_dir/public.pem"; }
+          anchored "$key_dir/checkpoint.json" | cmp "$RUNNER_TEMP/verified-head.json" -
+          copy_sql "INSERT INTO callers VALUES ('checkpoint-extension','viewer')"
+          anchored "$key_dir/checkpoint.json" | jq -e --slurpfile old "$key_dir/checkpoint.json" '.sequence == ($old[0].sequence + 1)'
+          "$cli" checkpoint -key "$key_dir/private.pem" > "$key_dir/extended.json"
+          copy_sql "BEGIN; DELETE FROM audit_events WHERE seq=(SELECT seq FROM audit_head); UPDATE audit_head SET (seq,hash)=(SELECT seq,event_hash FROM audit_events ORDER BY seq DESC LIMIT 1); COMMIT"
+          "$cli" verify | cmp "$RUNNER_TEMP/verified-head.json" -
+          reject_checkpoint() {
+            rc=0
+            anchored "$1" > "$key_dir/rejected-head.json" || rc=$?
+            test "$rc" = 3 && test ! -s "$key_dir/rejected-head.json"
+          }
+          reject_checkpoint "$key_dir/extended.json"
+          copy_sql "INSERT INTO callers VALUES ('checkpoint-fork','viewer')"
+          anchored "$key_dir/checkpoint.json" > /dev/null
+          reject_checkpoint "$key_dir/extended.json"
           copy_sql "UPDATE audit_events SET actor=actor || '!' WHERE seq=1"
           expect_invalid
           rc=0
