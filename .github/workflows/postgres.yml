@@ -212,6 +212,22 @@ jobs:
           cli="$RUNNER_TEMP/ledger"
           "$cli" verify > "$RUNNER_TEMP/verified-head.json"
           jq -e '.sequence > 0 and (.hash | length == 64)' "$RUNNER_TEMP/verified-head.json"
+          key_dir=$(mktemp -d "$RUNNER_TEMP/checkpoint.XXXXXXXX")
+          trap 'rm -rf "$key_dir"' EXIT
+          openssl genpkey -algorithm Ed25519 -out "$key_dir/private.pem"
+          openssl pkey -in "$key_dir/private.pem" -pubout -out "$key_dir/public.pem"
+          "$cli" checkpoint -key "$key_dir/private.pem" > "$key_dir/checkpoint.json"
+          jq -c '{sequence,hash}' "$key_dir/checkpoint.json" | cmp "$RUNNER_TEMP/verified-head.json" -
+          python3 - "$key_dir" <<'PY'
+          import base64, json, pathlib, struct, sys
+          directory = pathlib.Path(sys.argv[1])
+          signed = json.loads((directory / "checkpoint.json").read_text())
+          assert signed["version"] == 1
+          body = b"compute-job-ledger/checkpoint/v1\x00" + struct.pack(">q", signed["sequence"]) + bytes.fromhex(signed["hash"])
+          (directory / "message").write_bytes(body)
+          (directory / "signature").write_bytes(base64.b64decode(signed["signature"], validate=True))
+          PY
+          openssl pkeyutl -verify -rawin -pubin -inkey "$key_dir/public.pem" -in "$key_dir/message" -sigfile "$key_dir/signature"
           docker compose exec -T db createdb -U ledger -T ledger ledger_verify_copy
           export LEDGER_DATABASE_URL="postgres://ledger:$LEDGER_DB_PASSWORD@127.0.0.1:5432/ledger_verify_copy?sslmode=disable"
           copy_sql() { docker compose exec -T db psql -U ledger -d ledger_verify_copy -Xq -v ON_ERROR_STOP=1 -c "$1"; }
@@ -223,6 +239,10 @@ jobs:
           }
           copy_sql "UPDATE audit_events SET actor=actor || '!' WHERE seq=1"
           expect_invalid
+          rc=0
+          "$cli" checkpoint -key "$key_dir/private.pem" > "$key_dir/rejected.json" || rc=$?
+          test "$rc" = 3
+          test ! -s "$key_dir/rejected.json"
           copy_sql 'TRUNCATE audit_events'
           expect_invalid
           copy_sql "UPDATE audit_head SET seq=0, hash=decode(repeat('00',32),'hex')"

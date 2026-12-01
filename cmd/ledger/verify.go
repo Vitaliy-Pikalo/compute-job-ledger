@@ -26,9 +26,21 @@ func verify(args []string, out, diagnostics io.Writer) int {
 		fmt.Fprintln(diagnostics, "verify accepts no arguments")
 		return 2
 	}
-	db, code := openDatabase(diagnostics)
+	head, code := verifiedHead(diagnostics)
 	if code != 0 {
 		return code
+	}
+	if err := json.NewEncoder(out).Encode(head); err != nil {
+		fmt.Fprintln(diagnostics, err)
+		return 1
+	}
+	return 0
+}
+
+func verifiedHead(diagnostics io.Writer) (audit.Head, int) {
+	db, code := openDatabase(diagnostics)
+	if code != 0 {
+		return audit.Head{}, code
 	}
 	defer db.Close()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -36,15 +48,11 @@ func verify(args []string, out, diagnostics io.Writer) int {
 	head, err := audit.Verify(ctx, db)
 	if errors.Is(err, audit.ErrInvalid) {
 		fmt.Fprintln(diagnostics, err)
-		return 3
+		return audit.Head{}, 3
 	}
 	if err != nil {
 		fmt.Fprintln(diagnostics, "could not read audit history; check connection, permissions and migrations")
-		return 1
+		return audit.Head{}, 1
 	}
-	if err := json.NewEncoder(out).Encode(head); err != nil {
-		fmt.Fprintln(diagnostics, err)
-		return 1
-	}
-	return 0
+	return head, 0
 }
