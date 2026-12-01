@@ -126,6 +126,32 @@ Apply migrations through 008 and build the CLI. Set `LEDGER_DATABASE_URL` to a l
 
 Success prints JSON with `sequence` and the lowercase hexadecimal `hash`. An empty chain has sequence zero and 64 zero hex digits. Exit status 3 signals invalid history and writes the reason to stderr. A connection or read failure exits with status 1. The verifier streams one event at a time. A consistent rewrite of both events and head can pass this check. Milestone 12 adds a comparison against a separately trusted checkpoint.
 
+## Sign a checkpoint
+
+Use the same read-only database login as `ledger verify`. Create a dedicated Ed25519 key for this ledger on the signing host. In Bash, the following setup creates a new private directory outside the checkout. Run it once and retain the directory path for subsequent checkpoints.
+
+```sh
+umask 077
+key_dir=$(mktemp -d "$HOME/ledger-signer.XXXXXXXX")
+openssl genpkey -algorithm Ed25519 -out "$key_dir/private.pem"
+openssl pkey -in "$key_dir/private.pem" -pubout -out "$key_dir/public.pem"
+```
+
+Keep the private key on the signing host. Give the verifier a trusted copy of the public key through a separate channel. To sign, set `LEDGER_DATABASE_URL` and run:
+
+```sh
+checkpoint_file=$(mktemp "$key_dir/checkpoint.XXXXXXXX")
+if ./ledger checkpoint -key "$key_dir/private.pem" > "$checkpoint_file"; then
+    printf 'Signed checkpoint: %s\n' "$checkpoint_file"
+else
+    rm -f "$checkpoint_file"
+fi
+```
+
+Retain the successful checkpoint outside PostgreSQL. The signer verifies the chain in one read-only snapshot before emitting JSON with `version`, `sequence`, `hash` and a standard base64 `signature`. An invalid chain exits with status 3 and produces no checkpoint.
+
+For version 1, Ed25519 signs the ASCII bytes of `compute-job-ledger/checkpoint/v1`, one zero byte, the sequence as an eight-byte big-endian integer and the 32 raw bytes of the verified SHA-256 hash. The signature covers history through that sequence. It does not establish when the checkpoint was taken or whether an older checkpoint is the latest one.
+
 ## Week-one milestones
 
 Implement these in dependency order, keeping each change and its focused tests together.
@@ -140,7 +166,7 @@ Implement these in dependency order, keeping each change and its focused tests t
 8. **Complete.** Reproduce a worker crash after durable result acceptance but before acknowledgement.
 9. **Complete.** Append ordered audit events with canonical encoding and a hash chain in the mutation transaction.
 10. **Complete.** Verify event order, hashes and chain linkage independently.
-11. Sign a versioned ledger checkpoint with a key held outside PostgreSQL.
+11. **Complete.** Sign a versioned ledger checkpoint with a key held outside PostgreSQL.
 12. Verify history against a separately stored, trusted checkpoint, including truncation.
 13. Provide a repeatable local demonstration of denial, retry and tamper detection on a copy.
 14. Exercise the complete demo in CI and document evidence, trust assumptions and limitations.
