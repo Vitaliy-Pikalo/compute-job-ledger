@@ -40,7 +40,7 @@ Use the password prompt to set a unique secret. Use `viewer` for a caller who ma
 
 The function reads the authenticated login from PostgreSQL. A successful submission records its caller, role, request ID and job ID atomically with the job. Viewer and unmapped CLI submissions exit with status 4 and persist a denial. Request IDs remain globally unique. A retry must match both the original owner and inputs. Jobs created before migration 002 retain an unknown owner and reserve their original request IDs.
 
-The decision table covers completed CLI submission attempts. Connection failures, malformed CLI arguments and manually rolled-back SQL transactions fall outside that history. An administrator can modify the table; signed verification is planned for later milestones.
+The decision table covers completed CLI submission attempts. Connection failures, malformed CLI arguments and manually rolled-back SQL transactions fall outside that history. Changes to decision rows after migration 008 enter the audit history and can be checked against a retained signed checkpoint.
 
 ## Submit a job
 
@@ -118,13 +118,13 @@ FROM public.audit_events ORDER BY seq DESC LIMIT 10;
 2. The sequence number (starting at 1) and Unix timestamp in microseconds, each a signed 64-bit big-endian integer.
 3. The authenticated login, table name, uppercase operation, before image and after image, in that order. Each field starts with a signed 32-bit big-endian UTF-8 byte length. A length of -1 means SQL NULL and consumes no data bytes. Zero means an empty string.
 
-The row images are the exact stored text. A verifier must use their UTF-8 bytes directly. Parsing and reformatting JSON can change those bytes. The writer fixes timestamp rendering to UTC and bytea output to hex, and replaces lease tokens with SHA-256 fingerprints. The database administrator still controls both history and head. Verification against an independently held checkpoint is planned for milestone 12.
+The row images are the exact stored text. A verifier must use their UTF-8 bytes directly. Parsing and reformatting JSON can change those bytes. The writer fixes timestamp rendering to UTC and bytea output to hex, and replaces lease tokens with SHA-256 fingerprints. The database administrator still controls both history and head. A separately retained checkpoint anchors the history through its signed sequence.
 
 ## Verify the audit chain
 
 Apply migrations through 008 and build the CLI. Set `LEDGER_DATABASE_URL` to a login with `SELECT` on `public.audit_events` and `public.audit_head`. Run `./ledger verify` to read a consistent PostgreSQL snapshot, including while workers are active. The Go verifier starts at the zero hash, checks every sequence number and previous hash, recomputes each digest from the stored fields, and compares the final sequence and digest with the database head.
 
-Success prints JSON with `sequence` and the lowercase hexadecimal `hash`. An empty chain has sequence zero and 64 zero hex digits. Exit status 3 signals invalid history and writes the reason to stderr. A connection or read failure exits with status 1. The verifier streams one event at a time. A consistent rewrite of both events and head can pass this check. Milestone 12 adds a comparison against a separately trusted checkpoint.
+Success prints JSON with `sequence` and the lowercase hexadecimal `hash`. An empty chain has sequence zero and 64 zero hex digits. Exit status 3 signals invalid history and writes the reason to stderr. A connection or read failure exits with status 1. The verifier streams one event at a time. A consistent rewrite of both events and head can pass this check. Use checkpoint verification below to compare the signed prefix against an external record.
 
 ## Sign a checkpoint
 
@@ -152,6 +152,18 @@ Retain the successful checkpoint outside PostgreSQL. The signer verifies the cha
 
 For version 1, Ed25519 signs the ASCII bytes of `compute-job-ledger/checkpoint/v1`, one zero byte, the sequence as an eight-byte big-endian integer and the 32 raw bytes of the verified SHA-256 hash. The signature covers history through that sequence. It does not establish when the checkpoint was taken or whether an older checkpoint is the latest one.
 
+## Verify against a retained checkpoint
+
+Point `LEDGER_DATABASE_URL` at the ledger being checked. Supply the checkpoint you retained outside PostgreSQL and the signer public key obtained through your trusted channel:
+
+```sh
+./ledger verify -checkpoint "$checkpoint_file" -public-key "$key_dir/public.pem"
+```
+
+The CLI authenticates the signature, then verifies the entire database history in one read-only snapshot. At the signed sequence it compares the recomputed hash to the retained hash. A valid extension succeeds and prints the current head, which can be newer than the checkpoint. A shorter history or a different hash at the signed sequence exits with status 3 and prints no head, even if the database passes plain `ledger verify`.
+
+Keep the newest trusted checkpoint for each ledger. Events after that checkpoint are checked for internal consistency. Detecting their later removal requires a checkpoint that covers them.
+
 ## Week-one milestones
 
 Implement these in dependency order, keeping each change and its focused tests together.
@@ -167,7 +179,7 @@ Implement these in dependency order, keeping each change and its focused tests t
 9. **Complete.** Append ordered audit events with canonical encoding and a hash chain in the mutation transaction.
 10. **Complete.** Verify event order, hashes and chain linkage independently.
 11. **Complete.** Sign a versioned ledger checkpoint with a key held outside PostgreSQL.
-12. Verify history against a separately stored, trusted checkpoint, including truncation.
+12. **Complete.** Verify history against a separately stored, trusted checkpoint, including truncation.
 13. Provide a repeatable local demonstration of denial, retry and tamper detection on a copy.
 14. Exercise the complete demo in CI and document evidence, trust assumptions and limitations.
 
