@@ -20,6 +20,20 @@ Watch for three outcomes:
 
 The job ID and hash shown are values from your run. A successful demo exits with status 0 after checking all three outcomes.
 
+## CI evidence and trust assumptions
+
+Both GitHub Actions workflows passed on commit `6a9d5f3`. The PostgreSQL workflow runs the same demo command shown above. The linked runs preserve the checks for that revision. [PostgreSQL integration and demo](https://github.com/Vitaliy-Pikalo/compute-job-ledger/actions/runs/46776338677) · [Go race suite and vet](https://github.com/Vitaliy-Pikalo/compute-job-ledger/actions/runs/46776339052)
+
+| Question | What the integration tests check |
+| --- | --- |
+| Can an unauthorized request create work? | A viewer gets a recorded denial and zero matching jobs. An identical authorized retry returns the existing job ID. |
+| What survives a worker crash? | A worker exits before writing its acknowledgement. A new connection reads the accepted result, and replay preserves its attempt ID, loss count and acceptance time. |
+| Can a shorter history look valid? | The demo removes the last event on a copy and restores the previous head. Plain verification succeeds. Verification against the retained checkpoint exits with status 3. The original still verifies. |
+
+The scheduler guarantees one accepted result per job. Expiration can lead to multiple executions. The worker is trusted to perform the computation correctly. A signed history records the result the database accepted.
+
+The audit chain starts when migration 008 is installed. Verification reads the recorded events and head. It does not reconcile every current business row with its recorded history. A privileged administrator controls the database and its triggers. Detecting a rewrite of recorded history depends on a verifier retaining an authentic public key and checkpoint outside that administrator's control, and on the signing key staying private. The checkpoint covers events through its signed sequence. A later unsigned suffix can disappear without invalidating that checkpoint.
+
 ## First workload
 
 Run `go run ./cmd/ledger risk -seed 42 -trials 1000` with Go 1.22 or later. Each synthetic trial has a 5% chance of a loss. The command prints the input and loss count as JSON. Run `go test ./...` to check repeatability and input limits.
@@ -184,7 +198,7 @@ Keep the newest trusted checkpoint for each ledger. Events after that checkpoint
 
 ## Week-one milestones
 
-Implement these in dependency order, keeping each change and its focused tests together.
+All 14 milestones are complete, listed in dependency order.
 
 1. **Complete.** PostgreSQL development service with Compose, migrations and integration-test setup.
 2. **Complete.** Persist submissions with stable input hashes and idempotent request IDs.
@@ -199,6 +213,6 @@ Implement these in dependency order, keeping each change and its focused tests t
 11. **Complete.** Sign a versioned ledger checkpoint with a key held outside PostgreSQL.
 12. **Complete.** Verify history against a separately stored, trusted checkpoint, including truncation.
 13. **Complete.** Provide a repeatable local demonstration of denial, retry and tamper detection on a copy.
-14. Exercise the complete demo in CI and document evidence, trust assumptions and limitations.
+14. **Complete.** Exercise the complete demo in CI and document evidence, trust assumptions and limitations.
 
 The target guarantee is one **accepted result**. A worker can execute a workload more than once after a crash. Signed checkpoints cover history through the signed head and rely on the verifier retaining a trusted public key and checkpoint.
