@@ -2,6 +2,24 @@
 
 A local compute scheduler for answering who submitted a job, which worker ran it, and whether its recorded history still verifies. The CLI runs deterministic workloads and persists retry-safe job submissions to PostgreSQL. PostgreSQL binds each submission to its authenticated caller and records the decision. Workers can claim queued jobs, renew a live lease and reclaim work after a lease expires.
 
+## Run the local demo
+
+From the repository root, run:
+
+```sh
+bash scripts/demo.sh
+```
+
+You need Go 1.22 or newer, Bash, Docker Compose with a running Docker daemon, and OpenSSL with Ed25519 support. The demo builds the CLI and starts PostgreSQL 16 on a dynamically assigned loopback port. Each invocation creates its own Compose project, database volume, credentials and temporary signing key. The script removes those resources on exit.
+
+Watch for three outcomes:
+
+1. A viewer's submission exits with status 4. PostgreSQL records the denial and creates zero jobs for that request.
+2. A researcher submits the same request twice. Both responses contain the same job ID, and PostgreSQL contains one matching job.
+3. The demo signs the source history and verifies a database copy against that checkpoint. It removes the final event from the copy and resets the copy's head. Internal verification passes, but the retained checkpoint detects the truncation with status 3. The final line prints the original source's verified head.
+
+The job ID and hash shown are values from your run. A successful demo exits with status 0 after checking all three outcomes.
+
 ## First workload
 
 Run `go run ./cmd/ledger risk -seed 42 -trials 1000` with Go 1.22 or later. Each synthetic trial has a 5% chance of a loss. The command prints the input and loss count as JSON. Run `go test ./...` to check repeatability and input limits.
@@ -180,7 +198,7 @@ Implement these in dependency order, keeping each change and its focused tests t
 10. **Complete.** Verify event order, hashes and chain linkage independently.
 11. **Complete.** Sign a versioned ledger checkpoint with a key held outside PostgreSQL.
 12. **Complete.** Verify history against a separately stored, trusted checkpoint, including truncation.
-13. Provide a repeatable local demonstration of denial, retry and tamper detection on a copy.
+13. **Complete.** Provide a repeatable local demonstration of denial, retry and tamper detection on a copy.
 14. Exercise the complete demo in CI and document evidence, trust assumptions and limitations.
 
 The target guarantee is one **accepted result**. A worker can execute a workload more than once after a crash. Signed checkpoints cover history through the signed head and rely on the verifier retaining a trusted public key and checkpoint.
