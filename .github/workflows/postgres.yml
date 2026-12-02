@@ -263,5 +263,7 @@ jobs:
           expect_invalid
           copy_sql "UPDATE audit_head SET seq=0, hash=decode(repeat('00',32),'hex')"
           "$cli" verify | jq -e '.sequence == 0 and .hash == ("0" * 64)'
+      - name: Run the isolated local demo alongside the integration database
+        run: bash scripts/demo.sh
       - if: always()
         run: docker compose down -v
